@@ -1,4 +1,4 @@
-﻿#include "common.hpp"
+#include "common.hpp"
 #if defined(EXPORT_VERSION_DLL_FUNCTIONS) && (EXPORT_VERSION_DLL_FUNCTIONS)
 #include "version_dll.hpp"
 
@@ -12,46 +12,61 @@ bool checkFname(const wchar_t* fname) {
     return _wcsicmp(fname, dllFname) == 0;
 }
 
-void loadGenuineDll(const wchar_t* systemDirectory) {
+bool loadGenuineDll(const wchar_t* systemDirectory) {
     DEBUG_TRACE(L"loadGenuineDll : begin, dllFname=%s", dllFname);
-    unloadGenuineDll();
 
     // systemDirectory : "C:\Windows\System32"
     // fullpathDllName : "C:\Windows\System32\<dllFname>.dll"
     wchar_t fullpathDllName[MAX_PATH];
-    swprintf_s(fullpathDllName, std::size(fullpathDllName), L"%s\\%s.dll", systemDirectory, dllFname);
+    if (swprintf_s(fullpathDllName, std::size(fullpathDllName), L"%s\\%s.dll", systemDirectory, dllFname) < 0) {
+        DEBUG_TRACE(L"Unable to construct genuine DLL path");
+        return false;
+    }
     DEBUG_TRACE(L"loadGenuineDll : fullpathDllName = %s", fullpathDllName);
 
     // Load "genuine" DLL
     hModuleDll = LoadLibraryW(fullpathDllName);
     DEBUG_TRACE(L"hModuleDll(%s) = 0x%p", fullpathDllName, hModuleDll);
+    if (hModuleDll == nullptr) {
+        DEBUG_TRACE(L"LoadLibraryW failed: error = %lu", GetLastError());
+        return false;
+    }
+
+    constexpr const char* requiredExports[] = {
+        "GetFileVersionInfoA",
+        "GetFileVersionInfoByHandle",
+        "GetFileVersionInfoExA",
+        "GetFileVersionInfoExW",
+        "GetFileVersionInfoSizeA",
+        "GetFileVersionInfoSizeExA",
+        "GetFileVersionInfoSizeExW",
+        "GetFileVersionInfoSizeW",
+        "GetFileVersionInfoW",
+        "VerFindFileA",
+        "VerFindFileW",
+        "VerInstallFileA",
+        "VerInstallFileW",
+        "VerLanguageNameA",
+        "VerLanguageNameW",
+        "VerQueryValueA",
+        "VerQueryValueW",
+    };
+    for (const char* exportName : requiredExports) {
+        if (GetProcAddress(hModuleDll, exportName) == nullptr) {
+            DEBUG_TRACE("Required export not found: %s; genuine DLL remains loaded until process exit", exportName);
+            return false;
+        }
+    }
 
     DEBUG_TRACE(L"loadGenuineDll : end");
-}
-
-void unloadGenuineDll() {
-    if(hModuleDll == nullptr) {
-        return;
-    }
-    FreeLibrary(hModuleDll);
-    hModuleDll = nullptr;
+    return true;
 }
 
 } // namespace version_dll
 
 
-///////////////////////////////////////////////////////////////
-template<typename T>
-void setup(T*& funcPtr, const char* funcName) {
-    if(funcPtr != nullptr) {
-        return;
-    }
-    funcPtr = reinterpret_cast<T*>(GetProcAddress(hModuleDll, funcName));
-}
-
 #define D(funcname, ...)            \
-    static decltype(funcname)* p;   \
-    setup(p, #funcname);            \
+    static decltype(funcname)* p = reinterpret_cast<decltype(funcname)*>(GetProcAddress(hModuleDll, #funcname)); \
     return p(__VA_ARGS__);          \
     __pragma(comment(linker, "/EXPORT:" __FUNCTION__ "=" __FUNCDNAME__))
 
@@ -176,7 +191,6 @@ extern "C" BOOL WINAPI  VerQueryValueW (LPCVOID pBlock, LPCWSTR lpSubBlock, LPVO
 #else // EXPORT_VERSION_DLL_FUNCTIONS
 namespace version_dll {
     bool checkFname(const wchar_t*) { return false; }
-    void loadGenuineDll(const wchar_t*) {}
-    void unloadGenuineDll() {}
+    bool loadGenuineDll(const wchar_t*) { return true; }
 }
 #endif // EXPORT_VERSION_DLL_FUNCTIONS

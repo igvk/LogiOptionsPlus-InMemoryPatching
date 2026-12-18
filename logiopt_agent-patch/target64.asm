@@ -213,7 +213,7 @@ return:
     db 12 dup(0cch)
 target_handler_V194 endp
 
-target_handler_V206 proc
+target_handler_V206_V310 proc
     push rbp
     push rbx
     push rsi
@@ -252,7 +252,7 @@ return:
     pop rbp
     ret
     db 12 dup(0cch)
-target_handler_V206 endp
+target_handler_V206_V310 endp
 
 target_handler_V300 proc
     push rbp

@@ -96,7 +96,7 @@ injected_handler_V194 proc
     jmp [original_jump_address]
 injected_handler_V194 endp
 
-injected_handler_V206 proc
+injected_handler_V206_V310 proc
     ; Not saving registers in stack, due to not required by the patched code
     ; Shadow space of the target function may be used in the callee
     lea rcx, [rbp+0B0h-70h]
@@ -108,7 +108,7 @@ injected_handler_V206 proc
     mov [r14+28h], al
     mov rdi, [r14+8h]
     jmp [original_jump_address]
-injected_handler_V206 endp
+injected_handler_V206_V310 endp
 
 injected_handler_V300 proc
     ; Not saving registers in stack, due to not required by the patched code

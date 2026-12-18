@@ -15,7 +15,7 @@ bool glob_match(const char* text, const char* glob)
             text_backup = text;
             glob_backup = ++glob;
         }
-        else if ((*glob == '?' && *text != '/') || *glob == tolower(*text))
+        else if ((*glob == '?' && *text != '/') || *glob == static_cast<char>(tolower(static_cast<unsigned char>(*text))))
         {
             // ? matched any character except /, or we matched the current non-NUL character
             text++;

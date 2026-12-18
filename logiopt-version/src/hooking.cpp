@@ -1,5 +1,7 @@
 #include <cstdint>
 #include <intrin.h>
+#include <memory>
+#include <new>
 #include <windows.h>
 #include "common.hpp"
 #include "hooking.hpp"
@@ -59,18 +61,42 @@ void WriteAbsoluteJump64(void* absJumpMemory, void* addrToJumpTo)
 
 bool InstallCaveHook(void* func2hook, size_t injectSize, void* caveRelayMemory, void payloadFunction())
 {
-    // relative jmp displacement to relay function
-    long long relayDisp = static_cast<byte*>(caveRelayMemory) - static_cast<byte*>(func2hook) - 2;
-    int8_t shortDisp = static_cast<int8_t>(relayDisp);
-    if (shortDisp != relayDisp)
+    constexpr size_t minimumPatchSize = sizeof(uint8_t) + sizeof(int8_t);
+    if (func2hook == nullptr || caveRelayMemory == nullptr || payloadFunction == nullptr || injectSize < minimumPatchSize)
+    {
+        DEBUG_TRACE("Invalid cave hook target, relay, payload, or patch size");
         return false;
+    }
+
+    const intptr_t relayDisp = reinterpret_cast<intptr_t>(caveRelayMemory) - reinterpret_cast<intptr_t>(func2hook) - minimumPatchSize;
+    if (relayDisp < -128 || relayDisp > 127)
+    {
+        DEBUG_TRACE("Cave relay is outside short-jump range");
+        return false;
+    }
+    const int8_t shortDisp = static_cast<int8_t>(relayDisp);
+
+    std::unique_ptr<uint8_t[]> originalCode(new (std::nothrow) uint8_t[injectSize]);
+    if (!originalCode)
+    {
+        DEBUG_TRACE("Unable to allocate storage for original cave-hook code");
+        return false;
+    }
+    memcpy(originalCode.get(), func2hook, injectSize);
 
     WriteAbsoluteJump64(caveRelayMemory, reinterpret_cast<void*>(payloadFunction)); //write relay func instructions
+    constexpr size_t jumpSize = sizeof(uint16_t) + sizeof(void*) + 3;
+    if (!FlushInstructionCache(GetCurrentProcess(), caveRelayMemory, jumpSize))
+    {
+        DEBUG_TRACE("Unable to flush cave relay code: error = %lu", GetLastError());
+        return false;
+    }
 
     // 8 bit relative jump opcode is EB, takes 1 8-bit operand for jump offset
-    constexpr uint8_t jmpInstruction = 0xE9;
+    constexpr uint8_t jmpInstruction = 0xEB;
 
     // install the hook
+    const size_t patchSize = injectSize;
     auto code = static_cast<uint8_t*>(func2hook);
     *code = jmpInstruction;
     code += sizeof jmpInstruction;
@@ -81,11 +107,37 @@ bool InstallCaveHook(void* func2hook, size_t injectSize, void* caveRelayMemory, 
     if (injectSize > 0)
         memset(code, 0x90, injectSize);
 
+    if (!FlushInstructionCache(GetCurrentProcess(), func2hook, patchSize))
+    {
+        const DWORD error = GetLastError();
+        memcpy(func2hook, originalCode.get(), patchSize);
+        if (!FlushInstructionCache(GetCurrentProcess(), func2hook, patchSize))
+            DEBUG_TRACE("Unable to flush restored cave-hook code: error = %lu", GetLastError());
+        DEBUG_TRACE("Unable to flush cave-hook target: error = %lu", error);
+        return false;
+    }
+
     return true;
 }
 
 bool InstallAllocateHook(void* func2hook, size_t injectSize, void payloadFunction())
 {
+    constexpr size_t jumpSize = sizeof(uint16_t) + sizeof(void*) + 3;
+    constexpr size_t minimumPatchSize = sizeof(uint8_t) + sizeof(uint32_t);
+    if (func2hook == nullptr || payloadFunction == nullptr || injectSize < minimumPatchSize)
+    {
+        DEBUG_TRACE("Invalid hook target, payload, or patch size");
+        return false;
+    }
+
+    std::unique_ptr<uint8_t[]> originalCode(new (std::nothrow) uint8_t[injectSize]);
+    if (!originalCode)
+    {
+        DEBUG_TRACE("Unable to allocate storage for original code");
+        return false;
+    }
+    memcpy(originalCode.get(), func2hook, injectSize);
+
     void* relayFuncMemory = AllocatePageNearAddress(func2hook);
     if (!relayFuncMemory)
     {
@@ -93,6 +145,14 @@ bool InstallAllocateHook(void* func2hook, size_t injectSize, void payloadFunctio
         return false;
     }
     WriteAbsoluteJump64(relayFuncMemory, reinterpret_cast<void*>(payloadFunction)); //write relay func instructions
+    if (!FlushInstructionCache(GetCurrentProcess(), relayFuncMemory, jumpSize))
+    {
+        const DWORD error = GetLastError();
+        if (!VirtualFree(relayFuncMemory, 0, MEM_RELEASE))
+            DEBUG_TRACE("Unable to release relay page: error = %lu", GetLastError());
+        DEBUG_TRACE("Unable to flush relay code: error = %lu", error);
+        return false;
+    }
 
     // now that the relay function is built, we need to install the E9 jump into the target func,
     // this will jump to the relay function
@@ -105,6 +165,7 @@ bool InstallAllocateHook(void* func2hook, size_t injectSize, void payloadFunctio
     const uint32_t relAddr = static_cast<int8_t*>(relayFuncMemory) - (static_cast<int8_t*>(func2hook) + sizeof jmpInstruction + sizeof uint32_t);
 
     // install the hook
+    const size_t patchSize = injectSize;
     auto code = static_cast<uint8_t*>(func2hook);
     *code = jmpInstruction;
     code += sizeof jmpInstruction;
@@ -114,6 +175,23 @@ bool InstallAllocateHook(void* func2hook, size_t injectSize, void payloadFunctio
     injectSize -= sizeof jmpInstruction + sizeof relAddr;
     if (injectSize > 0)
         memset(code, 0x90, injectSize);
+
+    if (!FlushInstructionCache(GetCurrentProcess(), func2hook, patchSize))
+    {
+        const DWORD error = GetLastError();
+        memcpy(func2hook, originalCode.get(), patchSize);
+        if (FlushInstructionCache(GetCurrentProcess(), func2hook, patchSize))
+        {
+            if (!VirtualFree(relayFuncMemory, 0, MEM_RELEASE))
+                DEBUG_TRACE("Unable to release unused relay page: error = %lu", GetLastError());
+        }
+        else
+        {
+            DEBUG_TRACE("Unable to flush restored target code: error = %lu; relay page retained", GetLastError());
+        }
+        DEBUG_TRACE("Unable to flush patched target code: error = %lu", error);
+        return false;
+    }
 
     return true;
 }
